@@ -2,7 +2,7 @@ name: Monthly recession tracker
 
 on:
   schedule:
-    - cron: "0 14 * * *"   # daily 14:00 UTC; the pipeline only appends when a new month exists
+    - cron: "0 14 * * *"   # daily 14:00 UTC; commits/deploys only when a new month exists or the model changes
   workflow_dispatch:
   pull_request:
     paths: ["R/**", "tests/**", "run_monthly.R", ".github/workflows/**"]
@@ -21,6 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       publish: ${{ steps.publish.outputs.publish }}
+      model_changed: ${{ steps.commit.outputs.model_changed }}
     env:
       FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
     steps:
@@ -61,6 +62,14 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add log report/recession_tracker.html report/recession_tracker.png report/recession_tracker_24m.png
+          # meta.csv changes every run (fetch timestamp); don't commit it on its own
+          if [ "$(git diff --cached --name-only)" = "log/meta.csv" ]; then
+            git reset -q HEAD -- log/meta.csv
+          fi
+          # A model version bump archives the old log; that new file is the signal to email
+          if git diff --cached --name-only --diff-filter=A | grep -q '^log/archive/'; then
+            echo "model_changed=true" >> "$GITHUB_OUTPUT"
+          fi
           if git diff --cached --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -100,7 +109,8 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v4
 
-      - name: Email the report
+      - name: Email the report (model changes only)
+        if: needs.run.outputs.model_changed == 'true'
         uses: dawidd6/action-send-mail@v6
         with:
           server_address: smtp.gmail.com
@@ -108,10 +118,10 @@ jobs:
           secure: true
           username: ${{ secrets.MAIL_USERNAME }}
           password: ${{ secrets.MAIL_PASSWORD }}
-          subject: Recession tracker updated
+          subject: Recession tracker model changed
           to: willshelley404@gmail.com, will.shelley@avalara.com
           from: Recession Tracker <${{ secrets.MAIL_USERNAME }}>
           html_body: |
-            <p>The recession tracker was updated.</p>
+            <p>The recession tracker model changed and the history was rebuilt.</p>
             <p><a href="${{ steps.deployment.outputs.page_url }}">Open the interactive report</a></p>
           attachments: report/recession_tracker.png,report/recession_tracker_24m.png
